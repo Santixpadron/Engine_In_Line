@@ -1,0 +1,76 @@
+/* Modales accesibles */
+.modal-backdrop {
+ position: fixed; inset: 0; z-index: 1200; background: rgba(15, 23, 42, 0.62);
+ display: flex; align-items: center; justify-content: center; padding: 1rem; overflow-y: auto;
+}
+.modal-dialog {
+ width: 100%; max-width: 620px; max-height: calc(100vh - 2rem);
+ background: var(--surface); border: 1px solid var(--border);
+ border-radius: var(--radius-lg); box-shadow: var(--shadow-lg);
+ display: flex; flex-direction: column; overflow: hidden;
+}
+.modal-dialog.modal-sm { max-width: 460px; }
+.modal-header {
+ display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+ padding: 1rem 1.25rem; border-bottom: 1px solid var(--border);
+}
+.modal-title { margin: 0; font-size: 1.12rem; }
+.modal-body { padding: 1.25rem; overflow-y: auto; }
+.confirm-impact-list {
+ margin: 0.75rem 0; padding: 0.75rem 1rem 0.75rem 1.8rem;
+ background: var(--danger-soft); border-radius: var(--radius-sm); font-size: 0.9rem;
+}
+
+/* Toasts y aviso de actualización PWA */
+.toast-container {
+ position: fixed; right: 1rem; bottom: 1rem; z-index: 1400;
+ display: flex; flex-direction: column; gap: 0.5rem; max-width: min(380px, calc(100vw - 2rem));
+}
+.toast {
+ display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+ padding: 0.75rem 1rem; border-radius: var(--radius-md); background: var(--surface);
+ color: var(--text); border: 1px solid var(--border); border-left: 4px solid var(--primary);
+ box-shadow: var(--shadow-md); font-size: 0.9rem;
+}
+.toast-success { border-left-color: var(--success); }
+.toast-error   { border-left-color: var(--danger); }
+.toast-warning { border-left-color: var(--warning); }
+.toast-info    { border-left-color: var(--info); }
+
+.update-toast {
+ position: fixed; left: 1rem; bottom: 1rem; z-index: 1350;
+ background: var(--surface); border: 2px solid var(--primary);
+ border-radius: var(--radius-md); box-shadow: var(--shadow-lg);
+ padding: 0.85rem 1rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem;
+ max-width: min(420px, calc(100vw - 2rem));
+}
+
+/* Estados de interfaz: Carga, Vacío, Error */
+.state-box {
+ display: flex; flex-direction: column; align-items: center; justify-content: center;
+ text-align: center; gap: 0.7rem; padding: 2.5rem 1.25rem;
+ border-radius: var(--radius-md); border: 1px dashed var(--border-strong); background: var(--surface);
+}
+.state-box h2, .state-box h3 { margin: 0; font-size: 1.1rem; }
+.state-box p { margin: 0; max-width: 48ch; color: var(--text-muted); font-size: 0.93rem; }
+.state-icon { font-size: 2rem; line-height: 1; }
+.spinner {
+ width: 36px; height: 36px; border-radius: 50%;
+ border: 3px solid var(--border); border-top-color: var(--primary);
+ animation: spin 0.75s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Barra de filtros y carga incremental */
+.filter-bar {
+ background: var(--surface); border: 1px solid var(--border);
+ border-radius: var(--radius-md); padding: 1rem; margin-bottom: 1.15rem;
+}
+.filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.75rem; align-items: end; }
+.filter-actions { display: flex; align-items: center; gap: 0.5rem; }
+
+.load-more-bar {
+ display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem;
+ margin-top: 1.15rem; padding: 0.75rem 1rem;
+ background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md);
+}

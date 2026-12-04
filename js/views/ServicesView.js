@@ -1,321 +1,262 @@
 import { SERVICE_TYPES, SERVICE_CATEGORIES, SERVICE_STATUSES } from '../data/vehicleCatalog.js';
-import { getAllVehicles } from '../repositories/vehicleRepository.js';
-import { getAllServices, toggleServiceStatus, deleteService } from '../repositories/serviceRepository.js';
-import { getAllParts } from '../repositories/partRepository.js';
-import { buildPartsMap, calculateServiceCosts } from '../domain/serviceMetrics.js';
-import { getPreference } from '../storage/preferences.js';
-import { escapeHtml, formatCurrency, formatDate, formatDistance } from '../utils/format.js';
-import { LoadingState } from '../components/common/LoadingState.js';
-import { EmptyState } from '../components/common/EmptyState.js';
-import { ErrorState } from '../components/common/ErrorState.js';
-import { FilterBar } from '../components/common/FilterBar.js';
-import { Pagination } from '../components/common/Pagination.js';
-import { ConfirmDialog } from '../components/common/ConfirmDialog.js';
-import { notify } from '../components/common/Toast.js';
+import { getPreference } from '../data/storage.js';
+import { getAllVehicles } from '../data/fleetRepository.js';
+import { getAllServices, getAllParts, toggleServiceStatus, deleteService } from '../data/maintenanceRepository.js';
+import { buildPartsMap, calculateServiceCosts } from '../data/metrics.js';
+import { escapeHtml, formatCurrency, formatDate, formatDistance } from '../data/utils.js';
+import { LoadingState } from '../components/LoadingState.js';
+import { EmptyState } from '../components/EmptyState.js';
+import { ErrorState } from '../components/ErrorState.js';
+import { FilterBar } from '../components/FilterBar.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { notify } from '../components/Toast.js';
 
-const PAGE_SIZE = 50;
+const BATCH_SIZE = 50;
 
 export class ServicesView {
-  constructor(container, params, router) {
-    this.container = container;
-    this.router = router;
-    this.vehicles = [];
-    this.services = [];
-    this.parts = [];
-    this.filters = {
-      search: '',
-      vehicleId: 'all',
-      type: '',
-      category: '',
-      status: '',
-      dateFrom: '',
-      dateTo: ''
-    };
-    this.currentPage = 1;
-    this.destroyed = false;
+ constructor(container, params, router) {
+   this.container = container;
+   this.router = router;
+   this.vehicles = [];
+   this.services = [];
+   this.parts = [];
+   this.filters = { search: '', vehicleId: 'all', type: '', category: '', workshop: '', status: '', dateFrom: '', dateTo: '' };
+   this.visibleCount = BATCH_SIZE;
+   this.destroyed = false;
 
-    this.filterBar = null;
-    this.pagination = null;
-    this.stateComponent = null;
-    this.activeConfirm = null;
+   this.filterBar = null;
+   this.stateComponent = null;
+   this.activeConfirm = null;
+   this._onClick = this._handleClick.bind(this);
+ }
 
-    this._onClick = this._handleClick.bind(this);
-  }
+ async mount() {
+   this.container.addEventListener('click', this._onClick);
+   this.container.innerHTML = `
+     <div class="page-header">
+       <div class="page-title-group">
+         <h1>Servicios</h1>
+         <p class="page-subtitle">Mantenimientos preventivos y reparaciones con sus tareas y repuestos.</p>
+       </div>
+       <div class="page-actions"><a href="#service/new" class="btn btn-primary">+ Registrar servicio</a></div>
+     </div>
+     <div id="services-filter-root"></div>
+     <div id="services-content-root"></div>
+     <div id="services-more-root"></div>
+   `;
 
-  async mount() {
-    this.container.addEventListener('click', this._onClick);
-    this._renderShell();
-    await this._loadData();
-  }
+   this.filterBar = new FilterBar(this.container.querySelector('#services-filter-root'), {
+     fields: this._buildFields(),
+     values: this.filters,
+     onChange: (next) => { this.filters = next; this.visibleCount = BATCH_SIZE; this._renderList(); }
+   });
+   this.filterBar.mount();
+   await this._loadData();
+ }
 
-  _renderShell() {
-    this.container.innerHTML = `
-      <div class="page-header">
-        <div class="page-title-group">
-          <h1>Servicios</h1>
-          <p class="page-subtitle">Mantenimientos preventivos y reparaciones con sus tareas y repuestos.</p>
-        </div>
-        <div class="page-actions">
-          <a href="#service/new" class="btn btn-primary">+ Registrar servicio</a>
-        </div>
-      </div>
+ _buildFields() {
+   const workshops = [...new Set(this.services.map((s) => String(s.workshop || '').trim()).filter(Boolean))]
+     .sort((a, b) => a.localeCompare(b, 'es', { sensitivity: 'base' }));
+   return [
+     { name: 'search', label: 'Buscar', type: 'text', placeholder: 'Descripción, taller o notas', defaultValue: '' },
+     {
+       name: 'vehicleId', label: 'Vehículo', type: 'select', defaultValue: 'all',
+       options: [
+         { value: 'all', label: 'Todos los vehículos' },
+         ...this.vehicles.map((v) => ({ value: String(v.id), label: v.active ? v.alias : `${v.alias} (Archivado)` }))
+       ]
+     },
+     { name: 'type', label: 'Tipo', type: 'select', defaultValue: '', options: [{ value: '', label: 'Todos' }, ...SERVICE_TYPES] },
+     { name: 'category', label: 'Categoría', type: 'select', defaultValue: '', options: [{ value: '', label: 'Todas' }, ...SERVICE_CATEGORIES] },
+     {
+       name: 'workshop', label: 'Taller', type: 'select', defaultValue: '',
+       options: [{ value: '', label: 'Todos' }, ...workshops.map((w) => ({ value: w, label: w }))]
+     },
+     { name: 'status', label: 'Estado', type: 'select', defaultValue: '', options: [{ value: '', label: 'Todos' }, ...SERVICE_STATUSES] },
+     { name: 'dateFrom', label: 'Desde', type: 'date', defaultValue: '' },
+     { name: 'dateTo', label: 'Hasta', type: 'date', defaultValue: '' }
+   ];
+ }
 
-      <div id="services-filter-root"></div>
-      <div id="services-content-root"></div>
-      <div id="services-pagination-root"></div>
-    `;
+ async _loadData() {
+   const contentRoot = this.container.querySelector('#services-content-root');
+   this._clearState();
+   this.stateComponent = new LoadingState(contentRoot, { message: 'Cargando servicios...' });
+   this.stateComponent.mount();
 
-    this.filterBar = new FilterBar(this.container.querySelector('#services-filter-root'), {
-      fields: this._buildFilterFields(),
-      values: this.filters,
-      onChange: (next) => {
-        this.filters = next;
-        this.currentPage = 1;
-        this._renderList();
-      }
-    });
-    this.filterBar.mount();
+   try {
+     const [vehicles, services, parts] = await Promise.all([getAllVehicles(), getAllServices(), getAllParts()]);
+     if (this.destroyed) return;
+     this.vehicles = vehicles;
+     this.services = services;
+     this.parts = parts;
+     this.filterBar.updateFields(this._buildFields(), this.filters);
+     this._renderList();
+   } catch (err) {
+     if (this.destroyed) return;
+     this._clearState();
+     this.stateComponent = new ErrorState(contentRoot, {
+       title: 'Error al cargar servicios',
+       message: err?.message || 'No se pudieron leer los servicios.',
+       onRetry: () => this._loadData()
+     });
+     this.stateComponent.mount();
+   }
+ }
 
-    this.pagination = new Pagination(this.container.querySelector('#services-pagination-root'), {
-      pageSize: PAGE_SIZE,
-      onPageChange: (page) => {
-        this.currentPage = page;
-        this._renderList();
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-      }
-    });
-    this.pagination.mount();
-  }
+ _getFiltered() {
+   const q = this.filters.search.trim().toLowerCase();
+   return this.services.filter((s) => {
+     if (this.filters.vehicleId !== 'all' && s.vehicleId !== Number(this.filters.vehicleId)) return false;
+     if (this.filters.type && s.type !== this.filters.type) return false;
+     if (this.filters.category && s.category !== this.filters.category) return false;
+     if (this.filters.workshop && String(s.workshop || '').trim() !== this.filters.workshop) return false;
+     if (this.filters.status && s.status !== this.filters.status) return false;
+     const ymd = String(s.date || '').slice(0, 10);
+     if (this.filters.dateFrom && ymd < this.filters.dateFrom) return false;
+     if (this.filters.dateTo && ymd > this.filters.dateTo) return false;
+     if (q && !`${s.description || ''} ${s.workshop || ''} ${s.notes || ''}`.toLowerCase().includes(q)) return false;
+     return true;
+   });
+ }
 
-  _buildFilterFields() {
-    return [
-      { name: 'search', label: 'Buscar', type: 'text', placeholder: 'Descripción, taller o notas', defaultValue: '' },
-      {
-        name: 'vehicleId',
-        label: 'Vehículo',
-        type: 'select',
-        defaultValue: 'all',
-        options: [
-          { value: 'all', label: 'Todos los vehículos' },
-          ...this.vehicles.map((v) => ({ value: String(v.id), label: v.active ? v.alias : `${v.alias} (Archivado)` }))
-        ]
-      },
-      { name: 'type', label: 'Tipo', type: 'select', defaultValue: '', options: [{ value: '', label: 'Todos' }, ...SERVICE_TYPES] },
-      { name: 'category', label: 'Categoría', type: 'select', defaultValue: '', options: [{ value: '', label: 'Todas' }, ...SERVICE_CATEGORIES] },
-      { name: 'status', label: 'Estado', type: 'select', defaultValue: '', options: [{ value: '', label: 'Todos' }, ...SERVICE_STATUSES] },
-      { name: 'dateFrom', label: 'Desde', type: 'date', defaultValue: '' },
-      { name: 'dateTo', label: 'Hasta', type: 'date', defaultValue: '' }
-    ];
-  }
+ _renderList() {
+   const contentRoot = this.container.querySelector('#services-content-root');
+   const moreRoot = this.container.querySelector('#services-more-root');
+   this._clearState();
+   moreRoot.innerHTML = '';
 
-  async _loadData() {
-    const contentRoot = this.container.querySelector('#services-content-root');
-    this._clearState();
-    this.stateComponent = new LoadingState(contentRoot, { message: 'Cargando servicios...' });
-    this.stateComponent.mount();
+   if (this.vehicles.length === 0) {
+     this.stateComponent = new EmptyState(contentRoot, {
+       icon: '🔧', title: 'Primero registra un vehículo',
+       message: 'Necesitas un vehículo activo para registrar servicios.',
+       actionLabel: 'Ir a Vehículos', actionHref: '#vehicles'
+     });
+     this.stateComponent.mount();
+     return;
+   }
 
-    try {
-      const [vehicles, services, parts] = await Promise.all([
-        getAllVehicles(),
-        getAllServices(),
-        getAllParts()
-      ]);
-      if (this.destroyed) return;
-      this.vehicles = vehicles;
-      this.services = services;
-      this.parts = parts;
-      this.filterBar.updateFields(this._buildFilterFields(), this.filters);
-      this._renderList();
-    } catch (err) {
-      if (this.destroyed) return;
-      this._clearState();
-      this.stateComponent = new ErrorState(contentRoot, {
-        title: 'Error al cargar servicios',
-        message: err?.message || 'No se pudieron leer los servicios.',
-        onRetry: () => this._loadData()
-      });
-      this.stateComponent.mount();
-    }
-  }
+   const filtered = this._getFiltered();
+   if (filtered.length === 0) {
+     this.stateComponent = new EmptyState(contentRoot, {
+       icon: '🔧',
+       title: this.services.length === 0 ? 'Sin servicios registrados' : 'Sin coincidencias',
+       message: this.services.length === 0 ? 'Registra tu primer mantenimiento o reparación.' : 'Ningún servicio coincide con los filtros.',
+       actionLabel: this.services.length === 0 ? 'Registrar servicio' : '',
+       actionHref: this.services.length === 0 ? '#service/new' : ''
+     });
+     this.stateComponent.mount();
+     return;
+   }
 
-  _getFiltered() {
-    const q = this.filters.search.trim().toLowerCase();
-    return this.services.filter((s) => {
-      if (this.filters.vehicleId !== 'all' && s.vehicleId !== Number(this.filters.vehicleId)) return false;
-      if (this.filters.type && s.type !== this.filters.type) return false;
-      if (this.filters.category && s.category !== this.filters.category) return false;
-      if (this.filters.status && s.status !== this.filters.status) return false;
-      const ymd = String(s.date || '').slice(0, 10);
-      if (this.filters.dateFrom && ymd < this.filters.dateFrom) return false;
-      if (this.filters.dateTo && ymd > this.filters.dateTo) return false;
-      if (q) {
-        const hay = `${s.description || ''} ${s.workshop || ''} ${s.notes || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-  }
+   const vMap = new Map(this.vehicles.map((v) => [v.id, v]));
+   const pMap = buildPartsMap(this.parts);
+   const unit = getPreference('distanceUnit');
+   const shown = filtered.slice(0, this.visibleCount);
 
-  _renderList() {
-    const contentRoot = this.container.querySelector('#services-content-root');
-    this._clearState();
+   contentRoot.innerHTML = `
+     <div class="record-list">
+       ${shown.map((srv) => {
+         const v = vMap.get(srv.vehicleId);
+         const costs = calculateServiceCosts(srv, pMap);
+         const isPending = srv.status === 'pending';
+         const title = srv.description || srv.tasks?.[0]?.name || (srv.type === 'repair' ? 'Reparación' : 'Mantenimiento');
+         return `
+           <article class="card record-card">
+             <div class="record-card-main">
+               <div class="record-badges">
+                 <span class="badge ${srv.type === 'repair' ? 'badge-danger' : 'badge-primary'}">${srv.type === 'repair' ? 'Reparación' : 'Mantenimiento'}</span>
+                 <span class="badge badge-neutral">${escapeHtml(srv.category)}</span>
+                 <span class="badge ${isPending ? 'badge-warning' : 'badge-success'}">${isPending ? 'Pendiente' : 'Completado'}</span>
+                 ${costs.associatedParts.length > 0 ? `<span class="badge badge-info">${costs.associatedParts.length} repuesto(s)</span>` : ''}
+               </div>
+               <h2 class="record-title"><a href="#service/${srv.id}">${escapeHtml(title)}</a></h2>
+               <div class="record-meta">
+                 <span>${v ? escapeHtml(v.alias) : 'Vehículo'}</span>
+                 <span>${escapeHtml(formatDate(srv.date, { includeTime: true }))}</span>
+                 <span class="num">${escapeHtml(formatDistance(srv.odometer, unit))}</span>
+                 ${srv.workshop ? `<span>Taller: ${escapeHtml(srv.workshop)}</span>` : ''}
+                 <span>${(srv.tasks || []).length} tarea(s)</span>
+               </div>
+             </div>
+             <div class="record-card-side">
+               <div class="record-amount num">${escapeHtml(formatCurrency(costs.totalCost))}</div>
+               ${isPending ? '<span class="text-muted" style="font-size:0.78rem;">No suma al total</span>' : ''}
+               <div class="page-actions">
+                 <a href="#service/${srv.id}" class="btn btn-primary btn-sm">Detalle</a>
+                 <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-status" data-id="${srv.id}">${isPending ? 'Completar' : 'Marcar pendiente'}</button>
+                 <button type="button" class="btn btn-ghost btn-sm text-danger" data-action="delete-service" data-id="${srv.id}">Eliminar</button>
+               </div>
+             </div>
+           </article>
+         `;
+       }).join('')}
+     </div>
+   `;
 
-    if (this.vehicles.length === 0) {
-      this.pagination.update({ totalItems: 0, currentPage: 1 });
-      this.stateComponent = new EmptyState(contentRoot, {
-        icon: '🔧',
-        title: 'Primero registra un vehículo',
-        message: 'Necesitas al menos un vehículo activo para registrar mantenimientos o reparaciones.',
-        actionLabel: 'Ir a Vehículos',
-        actionHref: '#vehicles'
-      });
-      this.stateComponent.mount();
-      return;
-    }
+   if (filtered.length > shown.length) {
+     moreRoot.innerHTML = `
+       <div class="load-more-bar">
+         <span class="text-muted num">Mostrando ${shown.length} de ${filtered.length} servicios</span>
+         <button type="button" class="btn btn-secondary btn-sm" data-action="load-more">Cargar más</button>
+       </div>
+     `;
+   }
+ }
 
-    const filtered = this._getFiltered();
-    if (filtered.length === 0) {
-      this.pagination.update({ totalItems: 0, currentPage: 1 });
-      this.stateComponent = new EmptyState(contentRoot, {
-        icon: '🔧',
-        title: this.services.length === 0 ? 'Sin servicios registrados' : 'Sin coincidencias',
-        message: this.services.length === 0
-          ? 'Registra tu primer mantenimiento o reparación para llevar control de costos.'
-          : 'Ningún servicio coincide con los filtros seleccionados.',
-        actionLabel: this.services.length === 0 ? 'Registrar servicio' : '',
-        actionHref: this.services.length === 0 ? '#service/new' : ''
-      });
-      this.stateComponent.mount();
-      return;
-    }
+ async _handleToggleStatus(id) {
+   try {
+     const u = await toggleServiceStatus(id);
+     notify(u.status === 'completed' ? 'Servicio completado.' : 'Servicio marcado como pendiente.', 'info');
+     await this._loadData();
+   } catch (err) { notify(err?.message || 'Error al actualizar estado.', 'error'); }
+ }
 
-    const vehicleMap = new Map(this.vehicles.map((v) => [v.id, v]));
-    const partsMap = buildPartsMap(this.parts);
-    const unit = getPreference('distanceUnit');
-    const start = (this.currentPage - 1) * PAGE_SIZE;
-    const pageItems = filtered.slice(start, start + PAGE_SIZE);
+ async _handleDelete(id) {
+   const srv = this.services.find((s) => s.id === id);
+   if (!srv) return;
+   const partsCount = (srv.partIds || []).length;
+   this.activeConfirm?.destroy();
+   this.activeConfirm = new ConfirmDialog({
+     title: `Eliminar servicio #${srv.id}`,
+     message: '¿Confirmas eliminar este servicio?',
+     impactItems: [
+       partsCount > 0 ? `${partsCount} repuesto(s) NO se eliminarán: volverán a estado pendiente.` : 'Sin repuestos asociados.',
+       'El odómetro del vehículo se recalculará con las lecturas restantes.'
+     ],
+     confirmText: 'Eliminar servicio',
+     danger: true
+   });
+   const { confirmed } = await this.activeConfirm.open();
+   if (!confirmed || this.destroyed) return;
+   try {
+     await deleteService(id);
+     notify('Servicio eliminado. Los repuestos quedaron pendientes.', 'success');
+     await this._loadData();
+   } catch (err) { notify(err?.message || 'Error al eliminar.', 'error'); }
+ }
 
-    contentRoot.innerHTML = `
-      <div class="record-list">
-        ${pageItems.map((srv) => {
-          const vehicle = vehicleMap.get(srv.vehicleId);
-          const costs = calculateServiceCosts(srv, partsMap);
-          const isPending = srv.status === 'pending';
-          const title = srv.description || srv.tasks?.[0]?.name || (srv.type === 'repair' ? 'Reparación' : 'Mantenimiento');
-          return `
-            <article class="card record-card">
-              <div class="record-card-main">
-                <div class="record-badges">
-                  <span class="badge ${srv.type === 'repair' ? 'badge-danger' : 'badge-primary'}">
-                    ${srv.type === 'repair' ? 'Reparación' : 'Mantenimiento'}
-                  </span>
-                  <span class="badge badge-neutral">${escapeHtml(srv.category)}</span>
-                  <span class="badge ${isPending ? 'badge-warning' : 'badge-success'}">
-                    ${isPending ? 'Pendiente' : 'Completado'}
-                  </span>
-                  ${costs.associatedParts.length > 0 ? `<span class="badge badge-info">${costs.associatedParts.length} repuesto(s)</span>` : ''}
-                </div>
-                <h3 class="record-title">
-                  <a href="#service/${srv.id}">${escapeHtml(title)}</a>
-                </h3>
-                <div class="record-meta">
-                  <span>${vehicle ? escapeHtml(vehicle.alias) : 'Vehículo'}</span>
-                  <span>${escapeHtml(formatDate(srv.date, { includeTime: true }))}</span>
-                  <span class="num">${escapeHtml(formatDistance(srv.odometer, unit))}</span>
-                  ${srv.workshop ? `<span>Taller: ${escapeHtml(srv.workshop)}</span>` : ''}
-                  <span>${(srv.tasks || []).length} tarea(s)</span>
-                </div>
-              </div>
-              <div class="record-card-side">
-                <div class="record-amount num">${escapeHtml(formatCurrency(costs.totalCost))}</div>
-                ${isPending ? '<span class="text-muted" style="font-size:0.78rem;">No suma al total</span>' : ''}
-                <div class="page-actions">
-                  <a href="#service/${srv.id}" class="btn btn-primary btn-sm">Detalle</a>
-                  <button type="button" class="btn btn-secondary btn-sm" data-action="toggle-status" data-id="${srv.id}">
-                    ${isPending ? 'Completar' : 'Marcar pendiente'}
-                  </button>
-                  <button type="button" class="btn btn-ghost btn-sm text-danger" data-action="delete-service" data-id="${srv.id}">
-                    Eliminar
-                  </button>
-                </div>
-              </div>
-            </article>
-          `;
-        }).join('')}
-      </div>
-    `;
+ _handleClick(event) {
+   const btn = event.target.closest('button[data-action]');
+   if (!btn) return;
+   const a = btn.dataset.action;
+   if (a === 'toggle-status') this._handleToggleStatus(Number(btn.dataset.id));
+   if (a === 'delete-service') this._handleDelete(Number(btn.dataset.id));
+   if (a === 'load-more') { this.visibleCount += BATCH_SIZE; this._renderList(); }
+ }
 
-    this.pagination.update({ totalItems: filtered.length, currentPage: this.currentPage });
-  }
+ _clearState() {
+   this.stateComponent?.destroy(); this.stateComponent = null;
+   const root = this.container.querySelector('#services-content-root');
+   if (root) root.innerHTML = '';
+ }
 
-  async _handleToggleStatus(id) {
-    try {
-      const updated = await toggleServiceStatus(id);
-      notify(
-        updated.status === 'completed'
-          ? 'Servicio marcado como completado. Ahora suma a los totales.'
-          : 'Servicio marcado como pendiente. Ya no suma a los totales.',
-        'info'
-      );
-      await this._loadData();
-    } catch (err) {
-      notify(err?.message || 'No se pudo actualizar el estado.', 'error');
-    }
-  }
-
-  async _handleDelete(id) {
-    const srv = this.services.find((s) => s.id === id);
-    if (!srv) return;
-
-    const partsCount = (srv.partIds || []).length;
-    this.activeConfirm?.destroy();
-    this.activeConfirm = new ConfirmDialog({
-      title: `Eliminar servicio #${srv.id}`,
-      message: '¿Estás seguro de eliminar este servicio?',
-      impactItems: [
-        partsCount > 0
-          ? `${partsCount} repuesto(s) asociado(s) NO se eliminarán: volverán a estado pendiente.`
-          : 'No tiene repuestos asociados.',
-        'El odómetro del vehículo se recalculará con las lecturas restantes.'
-      ],
-      confirmText: 'Eliminar servicio',
-      danger: true
-    });
-
-    const { confirmed } = await this.activeConfirm.open();
-    if (!confirmed || this.destroyed) return;
-
-    try {
-      await deleteService(id);
-      notify('Servicio eliminado. Los repuestos asociados quedaron pendientes.', 'success');
-      await this._loadData();
-    } catch (err) {
-      notify(err?.message || 'No se pudo eliminar el servicio.', 'error');
-    }
-  }
-
-  _handleClick(event) {
-    const btn = event.target.closest('button[data-action]');
-    if (!btn) return;
-    const id = Number(btn.dataset.id);
-    if (btn.dataset.action === 'toggle-status') this._handleToggleStatus(id);
-    if (btn.dataset.action === 'delete-service') this._handleDelete(id);
-  }
-
-  _clearState() {
-    this.stateComponent?.destroy();
-    this.stateComponent = null;
-    const root = this.container.querySelector('#services-content-root');
-    if (root) root.innerHTML = '';
-  }
-
-  destroy() {
-    this.destroyed = true;
-    this.container.removeEventListener('click', this._onClick);
-    this._clearState();
-    this.filterBar?.destroy();
-    this.pagination?.destroy();
-    this.activeConfirm?.destroy();
-    this.container.innerHTML = '';
-  }
+ destroy() {
+   this.destroyed = true;
+   this.container.removeEventListener('click', this._onClick);
+   this._clearState();
+   this.filterBar?.destroy();
+   this.activeConfirm?.destroy();
+   this.container.innerHTML = '';
+ }
 }
