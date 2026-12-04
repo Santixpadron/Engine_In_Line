@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+ <meta charset="UTF-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1.0">
+ <title>EngineInShape — QR para probar la aplicación</title>
+ <style>
+  :root { --teal: #0f766e; --ink: #1f2933; --muted: #5f6b7a; --line: #d7dee6; }
+  * { box-sizing: border-box; }
+  body {
+   margin: 0;
+   font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+   color: var(--ink);
+   background: #eef2f5;
+   display: flex;
+   justify-content: center;
+   padding: 2rem 1rem;
+  }
+  .sheet {
+   width: 100%;
+   max-width: 720px;
+   background: #fff;
+   border: 1px solid var(--line);
+   border-radius: 16px;
+   padding: 2rem;
+   box-shadow: 0 12px 40px rgba(15, 23, 42, 0.08);
+  }
+  h1 { margin: 0 0 0.25rem; font-size: 1.5rem; }
+  .subtitle { margin: 0 0 1.5rem; color: var(--muted); }
+  .controls { display: grid; gap: 0.6rem; margin-bottom: 1.5rem; }
+  label { font-weight: 600; font-size: 0.9rem; }
+  input {
+   width: 100%;
+   padding: 0.7rem 0.8rem;
+   font-size: 1rem;
+   border: 1px solid var(--line);
+   border-radius: 8px;
+  }
+  input:focus { outline: 2px solid var(--teal); outline-offset: 1px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+  button {
+   padding: 0.65rem 1rem;
+   font-size: 0.95rem;
+   font-weight: 600;
+   border-radius: 8px;
+   border: 1px solid var(--teal);
+   background: var(--teal);
+   color: #fff;
+   cursor: pointer;
+  }
+  button.secondary { background: #fff; color: var(--teal); }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .qr-card {
+   display: flex;
+   flex-direction: column;
+   align-items: center;
+   gap: 0.6rem;
+   padding: 1.5rem;
+   border: 2px dashed var(--line);
+   border-radius: 12px;
+   text-align: center;
+  }
+  .qr-card .brand { font-weight: 700; font-size: 1.25rem; color: var(--teal); letter-spacing: 0.02em; }
+  .qr-card .caption { font-size: 1rem; font-weight: 600; }
+  .qr-card .hint { color: var(--muted); font-size: 0.85rem; max-width: 42ch; }
+  #qrcode { display: flex; justify-content: center; align-items: center; min-height: 260px; }
+  #qrcode img, #qrcode canvas { width: 280px !important; height: 280px !important; image-rendering: pixelated; }
+  .url-out {
+   font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+   font-size: 0.82rem;
+   color: var(--muted);
+   word-break: break-all;
+  }
+  .note { margin-top: 1.25rem; font-size: 0.85rem; color: var(--muted); line-height: 1.45; }
+  .error { color: #b42318; font-size: 0.85rem; margin: 0; }
+  @media print {
+   body { background: #fff; padding: 0; display: block; }
+   .sheet { border: 0; box-shadow: none; max-width: none; padding: 0; }
+   .controls, .note, .error { display: none !important; }
+   .qr-card { border: 0; padding: 0; }
+   #qrcode img, #qrcode canvas { width: 11cm !important; height: 11cm !important; }
+   .qr-card .brand { font-size: 1.5rem; }
+   .qr-card .caption { font-size: 1.1rem; }
+  }
+ </style>
+</head>
+<body>
+ <main class="sheet">
+  <h1>EngineInShape — QR de acceso</h1>
+  <p class="subtitle">Genera el código QR con la URL pública de la aplicación desplegada (Vercel, GitHub Pages o Netlify).</p>
+
+  <div class="controls">
+   <label for="url">URL pública de la aplicación</label>
+   <input id="url" type="url" inputmode="url" autocomplete="url" spellcheck="false"
+          placeholder="https://engineinshape.vercel.app/">
+   <p class="error" id="error" role="alert" hidden>Escribe una URL válida que empiece por https://</p>
+   <div class="actions">
+    <button type="button" id="generate">Generar QR</button>
+    <button type="button" id="download" class="secondary" disabled>Descargar PNG</button>
+    <button type="button" id="print" class="secondary" disabled>Imprimir</button>
+   </div>
+  </div>
+
+  <section class="qr-card" aria-live="polite">
+   <div class="brand">EngineInShape</div>
+   <div class="caption">Escanea este código para abrir la aplicación</div>
+   <div id="qrcode"></div>
+   <div class="url-out" id="urlOut"></div>
+   <div class="hint">Apunta la cámara del teléfono al código. Debe abrir la app en HTTPS, no en localhost.</div>
+  </section>
+
+  <p class="note">
+   Consejo: antes de imprimir, abre el QR en tu teléfono con datos móviles (sin Wi-Fi) para confirmar que la URL pública funciona.
+   Si actualizas el despliegue, el mismo QR sigue sirviendo.
+  </p>
+ </main>
+
+ <script src="./qrcode.min.js"></script>
+ <script>
+  (function () {
+   const input = document.getElementById('url');
+   const generateBtn = document.getElementById('generate');
+   const downloadBtn = document.getElementById('download');
+   const printBtn = document.getElementById('print');
+   const qrEl = document.getElementById('qrcode');
+   const urlOut = document.getElementById('urlOut');
+   const errorEl = document.getElementById('error');
+   const STORAGE_KEY = 'engineinshape-qr-url';
+
+   const saved = localStorage.getItem(STORAGE_KEY);
+   input.value = saved || '';
+
+   function normalize(value) {
+    let url = value.trim();
+    if (!url) return '';
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+    try {
+     const parsed = new URL(url);
+     if (!parsed.hostname || parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') return '';
+     return parsed.toString();
+    } catch (error) {
+     return '';
+    }
+   }
+
+   function setEnabled(enabled) {
+    downloadBtn.disabled = !enabled;
+    printBtn.disabled = !enabled;
+   }
+
+   function generate() {
+    const url = normalize(input.value);
+    errorEl.hidden = !!url;
+    if (!url) {
+     qrEl.innerHTML = '';
+     urlOut.textContent = '';
+     setEnabled(false);
+     return;
+    }
+
+    input.value = url;
+    qrEl.innerHTML = '';
+    new QRCode(qrEl, {
+     text: url,
+     width: 640,
+     height: 640,
+     colorDark: '#0f172a',
+     colorLight: '#ffffff',
+     correctLevel: QRCode.CorrectLevel.H
+    });
+    urlOut.textContent = url;
+    localStorage.setItem(STORAGE_KEY, url);
+    setEnabled(true);
+   }
+
+   generateBtn.addEventListener('click', generate);
+   input.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') generate();
+   });
+   printBtn.addEventListener('click', function () { window.print(); });
+   downloadBtn.addEventListener('click', function () {
+    const canvas = qrEl.querySelector('canvas');
+    if (!canvas) return;
+    const link = document.createElement('a');
+    link.download = 'engineinshape-qr.png';
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+   });
+
+   if (saved) generate();
+  })();
+ </script>
+</body>
+</html>
